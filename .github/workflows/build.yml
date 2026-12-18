@@ -1,92 +1,117 @@
 name: Extract ZIP and Build OpenTrader Android APK
-
 on:
   workflow_dispatch:
   push:
     paths:
       - 'OpenTrader-XAUUSD-web.zip'
       - '.github/workflows/build.yml'
-
 permissions:
   contents: read
-
 jobs:
   build-android:
     runs-on: ubuntu-latest
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
+env:
+  ANDROID_HOME: /usr/local/lib/android/sdk
+  ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
 
-      - name: Extract uploaded project ZIP
-        shell: bash
-        run: |
-          set -euo pipefail
-          ZIP_FILE="OpenTrader-XAUUSD-web.zip"
-          if [ ! -f "$ZIP_FILE" ]; then
-            echo "Could not find $ZIP_FILE in the repository root. Upload the original project ZIP beside the .github folder."
-            exit 1
-          fi
-          mkdir -p extracted
-          unzip -q "$ZIP_FILE" -d extracted
-          APP_DIR="$(find extracted -type f -name package.json -not -path '*/node_modules/*' -print -quit | xargs -r dirname)"
-          if [ -z "$APP_DIR" ] || [ ! -f "$APP_DIR/src-tauri/tauri.conf.json" ]; then
-            echo "Could not locate the OpenTrader Tauri project after extracting the ZIP."
-            find extracted -maxdepth 4 -type f -name tauri.conf.json -print
-            exit 1
-          fi
-          echo "APP_DIR=$APP_DIR" >> "$GITHUB_ENV"
-          echo "OpenTrader project found at: $APP_DIR"
-          if [ ! -d "$(dirname "$APP_DIR")/lightweight-charts-drawing" ]; then
-            echo "The ZIP does not contain the required sibling lightweight-charts-drawing folder."
-            exit 1
-          fi
+steps:
+  - name: Check out repository
+    uses: actions/checkout@v4
 
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: extracted/opentrader/package-lock.json
+  - name: Extract uploaded project ZIP
+    shell: bash
+    run: |
+      set -euo pipefail
 
-      - name: Set up Java 17
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
+      ZIP_FILE="OpenTrader-XAUUSD-web.zip"
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+      if [ ! -f "$ZIP_FILE" ]; then
+        echo "ERROR: ZIP file not found in repository root."
+        exit 1
+      fi
 
-      - name: Install Android SDK and NDK
-        shell: bash
-        run: |
-          yes | sdkmanager --licenses >/dev/null || true
-          sdkmanager 'platform-tools' 'platforms;android-35' 'build-tools;35.0.0' 'ndk;27.0.12077973'
-          echo "NDK_HOME=$ANDROID_HOME/ndk/27.0.12077973" >> "$GITHUB_ENV"
+      mkdir -p extracted
+      unzip -q "$ZIP_FILE" -d extracted
 
-      - name: Set up Rust for Android ARM64
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-linux-android
+      APP_DIR="extracted/opentrader"
 
-      - name: Install frontend dependencies
-        working-directory: ${{ env.APP_DIR }}
-        run: npm ci
+      if [ ! -f "$APP_DIR/package.json" ] || [ ! -f "$APP_DIR/src-tauri/tauri.conf.json" ]; then
+        echo "ERROR: Expected Tauri project not found."
+        find extracted -maxdepth 5 -name tauri.conf.json -print
+        exit 1
+      fi
 
-      - name: Generate Tauri Android project
-        working-directory: ${{ env.APP_DIR }}
-        run: npm run tauri android init
+      if [ ! -d "extracted/lightweight-charts-drawing" ]; then
+        echo "ERROR: Missing lightweight-charts-drawing folder."
+        exit 1
+      fi
 
-      - name: Build Android APK
-        working-directory: ${{ env.APP_DIR }}
-        env:
-          OPENTRADER_GATEWAY_TOKEN: ${{ secrets.OPENTRADER_GATEWAY_TOKEN }}
-        run: npm run tauri android build -- --apk --target aarch64
+      echo "APP_DIR=$APP_DIR" >> "$GITHUB_ENV"
+      echo "Found project at $APP_DIR"
 
-      - name: Upload APK artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: OpenTrader-Android-APK
-          path: ${{ env.APP_DIR }}/src-tauri/gen/android/app/build/outputs/apk/**/*.apk
-          if-no-files-found: error
-          retention-days: 14
+  - name: Set up Node.js 22
+    uses: actions/setup-node@v4
+    with:
+      node-version: '22'
+      cache: npm
+      cache-dependency-path: extracted/opentrader/package-lock.json
+
+  - name: Set up Java 17
+    uses: actions/setup-java@v4
+    with:
+      distribution: temurin
+      java-version: '17'
+
+  - name: Install Android SDK components
+    shell: bash
+    run: |
+      set -euo pipefail
+
+      SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager 2>/dev/null | sort -V | tail -n 1)"
+
+      if [ -z "$SDKMANAGER" ]; then
+        echo "ERROR: sdkmanager not found."
+        exit 1
+      fi
+
+      echo "Using $SDKMANAGER"
+
+      yes | "$SDKMANAGER" --licenses >/dev/null || true
+
+      "$SDKMANAGER" --install \
+        "platform-tools" \
+        "platforms;android-35" \
+        "build-tools;35.0.0" \
+        "ndk;27.0.12077973"
+
+      echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+
+      echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.0.12077973" >> "$GITHUB_ENV"
+      echo "NDK_HOME=$ANDROID_HOME/ndk/27.0.12077973" >> "$GITHUB_ENV"
+
+  - name: Set up Rust for Android ARM64
+    uses: dtolnay/rust-toolchain@stable
+    with:
+      targets: aarch64-linux-android
+
+  - name: Install frontend dependencies
+    working-directory: ${{ env.APP_DIR }}
+    run: npm ci
+
+  - name: Initialize Tauri Android project
+    working-directory: ${{ env.APP_DIR }}
+    run: npm run tauri android init
+
+  - name: Build Android APK
+    working-directory: ${{ env.APP_DIR }}
+    env:
+      OPENTRADER_GATEWAY_TOKEN: ${{ secrets.OPENTRADER_GATEWAY_TOKEN }}
+    run: npm run tauri android build -- --apk --target aarch64
+
+  - name: Upload APK artifact
+    uses: actions/upload-artifact@v4
+    with:
+      name: OpenTrader-Android-APK
+      path: ${{ env.APP_DIR }}/src-tauri/gen/android/app/build/outputs/apk/**/*.apk
+      if-no-files-found: error
+      retention-days: 14
